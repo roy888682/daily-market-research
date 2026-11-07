@@ -26,6 +26,7 @@ jobs:
     env:
       PYTHONPATH: src
       PYTHONUNBUFFERED: '1'
+      NEWS_PROVIDER: google_news_rss
       SMTP_HOST: smtp.gmail.com
       SMTP_PORT: '465'
       SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}

@@ -19,7 +19,7 @@ def gh(*arguments, secret_input=None):
 def main():
     try:
         gh("api", "user", "--jq", ".login")
-        username = input("발신 Gmail [hansharedid@gmail.com]: ").strip() or "hansharedid@gmail.com"
+        username = input("발신 Gmail [royhan88888@gmail.com]: ").strip() or "royhan88888@gmail.com"
         password = getpass.getpass("Google 앱 비밀번호 (화면에 표시되지 않음): ").replace(" ", "")
         if not password or "@" not in username or any(c in username for c in "\r\n"):
             print("입력을 확인하세요. 설정을 저장하지 않았습니다.")

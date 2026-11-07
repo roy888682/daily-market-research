@@ -33,7 +33,7 @@ class ReportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             universe = Path(folder) / "universe.json"
             self.make_universe(universe)
-            report = build_report(universe, AS_OF, client=FakeClient())
+            report = build_report(universe, AS_OF, client=FakeClient(), news_provider="gdelt")
             self.assertEqual(report["status"], "validated")
             self.assertEqual(sum(map(len, report["categories"].values())), 9)
             self.assertIn("&lt;unsafe&gt;", render_html(report))
@@ -48,7 +48,7 @@ class ReportTests(unittest.TestCase):
             universe = Path(folder) / "universe.json"
             self.make_universe(universe)
             with self.assertRaises(ReportValidationError) as caught:
-                build_report(universe, AS_OF, client=FakeClient(news_failure=True))
+                build_report(universe, AS_OF, client=FakeClient(news_failure=True), news_provider="gdelt")
             partial = caught.exception.report
             self.assertEqual(partial["status"], "validation_failed")
             self.assertFalse(partial["validation"]["passed"])
@@ -67,7 +67,7 @@ class ReportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             universe = Path(folder) / "universe.json"
             self.make_universe(universe)
-            report = build_report(universe, AS_OF, client=LagClient())
+            report = build_report(universe, AS_OF, client=LagClient(), news_provider="gdelt")
             self.assertEqual(report["news_coverage"]["covered_hours"], 167)
             for rows in report["categories"].values():
                 self.assertEqual({row["news_articles"] for row in rows}, {1670})
@@ -93,7 +93,7 @@ class ReportTests(unittest.TestCase):
             client = RateLimitedClient()
             events = []
             with self.assertRaises(ReportValidationError) as caught:
-                build_report(universe, AS_OF, client=client, progress=lambda stage, details: events.append((stage, details)))
+                build_report(universe, AS_OF, client=client, progress=lambda stage, details: events.append((stage, details)), news_provider="gdelt")
             self.assertEqual(len(client.news_calls), 1)
             partial = caught.exception.report
             self.assertEqual(partial["status"], "validation_failed")

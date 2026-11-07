@@ -7,7 +7,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from typing import Callable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -19,7 +21,7 @@ class DataError(RuntimeError):
 
 
 class HttpClient:
-    """JSON GET, at most three attempts, per-host pacing and in-run caching."""
+    """Bounded public JSON/XML GETs with at most three attempts and caching."""
 
     def __init__(self, *, opener=None, sleeper=time.sleep, clock=time.monotonic,
                  timeout=25, news_interval=6.0):
@@ -33,10 +35,22 @@ class HttpClient:
         self.failures = []
 
     def get_json(self, url: str, *, context: str = "data"):
+        def decode(raw):
+            result = json.loads(raw.decode("utf-8-sig"))
+            if not isinstance(result, (dict, list)):
+                raise DataError("invalid_json_root")
+            return result
+        return self._get_decoded(url, context=context, decoder=decode, accept="application/json")
+
+    def get_xml(self, url: str, *, context: str = "news"):
+        return self._get_decoded(url, context=context, decoder=ET.fromstring,
+                                 accept="application/rss+xml,application/xml,text/xml")
+
+    def _get_decoded(self, url, *, context, decoder, accept):
         if url in self._cache:
             return self._cache[url]
         host = urllib.parse.urlsplit(url).hostname
-        if host not in {"query1.finance.yahoo.com", "api.gdeltproject.org"}:
+        if host not in {"query1.finance.yahoo.com", "api.gdeltproject.org", "news.google.com"}:
             raise DataError("Unapproved public-data host")
         last_reason = "request_failed"
         for attempt in range(3):
@@ -49,29 +63,120 @@ class HttpClient:
                 self._last_news_request = self.clock()
             request = urllib.request.Request(url, headers={
                 "User-Agent": "Mozilla/5.0 (compatible; DailyMarketResearch/1.0)",
-                "Accept": "application/json",
+                "Accept": accept,
             })
             try:
                 with self.opener(request, timeout=self.timeout) as response:
                     raw = response.read(8_000_001)
                     if len(raw) > 8_000_000:
                         raise DataError("response_too_large")
-                    result = json.loads(raw.decode("utf-8-sig"))
-                if not isinstance(result, (dict, list)):
-                    raise DataError("invalid_json_root")
+                    result = decoder(raw)
                 self._cache[url] = result
                 return result
             except urllib.error.HTTPError as exc:
                 last_reason = f"http_{exc.code}"
             except (urllib.error.URLError, TimeoutError, OSError):
                 last_reason = "network_error"
-            except (ValueError, UnicodeError, DataError):
+            except (ValueError, UnicodeError, ET.ParseError, DataError):
                 last_reason = "invalid_response"
             if attempt < 2:
                 self.sleeper(2 ** attempt)
         failure = {"context": context, "reason": last_reason, "attempts": 3}
         self.failures.append(failure)
         raise DataError(f"{context}: {last_reason} after 3 attempts")
+
+
+def google_news_url(query: str) -> str:
+    return "https://news.google.com/rss/search?" + urllib.parse.urlencode({
+        "q": f"{query} when:7d", "hl": "en-US", "gl": "US", "ceid": "US:en"})
+
+
+def _canonical_article_link(link: str) -> str:
+    try:
+        parts = urllib.parse.urlsplit(link.strip())
+        if parts.scheme not in {"http", "https"} or not parts.hostname:
+            return ""
+        query = [(key, value) for key, value in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+                 if not key.lower().startswith("utm_") and key.lower() not in {"gclid", "fbclid", "oc"}]
+        return urllib.parse.urlunsplit((parts.scheme.lower(), parts.netloc.lower(), parts.path,
+                                       urllib.parse.urlencode(sorted(query)), ""))
+    except ValueError:
+        return ""
+
+
+def parse_google_news_rss(payload, as_of: datetime) -> dict:
+    """Count dated, unique sampled RSS articles; never claim exhaustive news."""
+    if as_of.tzinfo is None:
+        raise DataError("as_of must be timezone-aware")
+    if isinstance(payload, (bytes, str)):
+        try:
+            payload = ET.fromstring(payload)
+        except ET.ParseError:
+            raise DataError("invalid_rss_xml") from None
+    if not isinstance(payload, ET.Element) or payload.tag != "rss" or payload.find("channel") is None:
+        raise DataError("invalid_rss_schema")
+    items = payload.findall("./channel/item")
+    start, end = as_of.astimezone(UTC) - timedelta(days=7), as_of.astimezone(UTC)
+    seen = set()
+    seen_links = set()
+    seen_guids = set()
+    evidence = []
+    invalid_dates = old = future = duplicates = missing_identity = 0
+    valid_dates = 0
+    article_dates = []
+    for item in items:
+        published = (item.findtext("pubDate") or "").strip()
+        try:
+            stamp = parsedate_to_datetime(published)
+            if stamp.tzinfo is None or stamp.utcoffset() is None:
+                raise ValueError("date lacks timezone")
+            stamp = stamp.astimezone(UTC)
+        except (TypeError, ValueError, OverflowError):
+            invalid_dates += 1
+            continue
+        valid_dates += 1
+        if stamp < start:
+            old += 1
+            continue
+        if stamp >= end:
+            future += 1
+            continue
+        guid = (item.findtext("guid") or "").strip()
+        link = _canonical_article_link(item.findtext("link") or "")
+        identity = "guid:" + guid if guid else ("link:" + link if link else "")
+        if not identity:
+            missing_identity += 1
+            continue
+        if identity in seen or (guid and guid in seen_guids) or (link and link in seen_links):
+            duplicates += 1
+            continue
+        seen.add(identity)
+        if guid:
+            seen_guids.add(guid)
+        if link:
+            seen_links.add(link)
+        article_dates.append(stamp)
+        evidence.append({"title": (item.findtext("title") or "").strip(), "link": link,
+                         "guid": guid, "published_at_utc": stamp.isoformat()})
+    if items and valid_dates == 0:
+        raise DataError("rss_has_no_valid_publication_dates")
+    if items and len(items) == missing_identity + invalid_dates:
+        raise DataError("rss_has_no_identifiable_dated_articles")
+    evidence.sort(key=lambda row: row["published_at_utc"], reverse=True)
+    return {
+        "news_articles": len(seen), "news_provider": "google_news_rss", "news_cap": 100,
+        "news_capped": len(items) >= 100, "news_sampled": True,
+        "news_count_definition": "Google News RSS 검색에서 수집한 최근7일 고유 기사수; 전체언급량 아님",
+        "news_window_start_utc": start.isoformat(), "news_window_end_utc": end.isoformat(),
+        "news_sampling_period_start_inclusive_utc": start.isoformat(),
+        "news_sampling_period_end_exclusive_utc": end.isoformat(),
+        "news_total_feed_items": len(items), "news_duplicate_items": duplicates,
+        "news_invalid_date_items": invalid_dates, "news_old_items": old,
+        "news_future_or_end_boundary_items": future, "news_missing_identity_items": missing_identity,
+        "news_earliest_collected_article_utc": min(article_dates).isoformat() if article_dates else None,
+        "news_latest_collected_article_utc": max(article_dates).isoformat() if article_dates else None,
+        "news_evidence": evidence[:3], "news_exhaustive_coverage": False,
+    }
 
 
 def _number(value, name: str, *, allow_zero=False) -> float:
@@ -295,7 +400,7 @@ def parse_news_count(payload: dict, as_of: datetime) -> dict:
         raise DataError("incomplete_news_window")
     coverage_end = min(end, max(dates) + timedelta(hours=1))
     missing_trailing_hours = int((end - coverage_end).total_seconds() / 3600)
-    return {"news_articles": total, "news_window_start_utc": start.isoformat(),
+    return {"news_articles": total, "news_provider": "gdelt", "news_window_start_utc": start.isoformat(),
             "news_window_end_utc": end.isoformat(), "news_first_interval_utc": min(dates).isoformat(),
             "news_last_interval_utc": max(dates).isoformat(), "news_intervals": len(dates),
             "news_coverage_end_exclusive_utc": coverage_end.isoformat(),
