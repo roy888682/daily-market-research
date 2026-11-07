@@ -48,6 +48,7 @@ GitHub Actions가 무료 공개 데이터를 수집하고, 한국어 표와 핵�
 | `report.json` | 출처·시점·지표·제외 사유 |
 | `state.json` | 수집·검증·초안·발송 단계 상태 |
 | `events.jsonl` | 단계별 진행 로그 |
+| `delivery-receipt.json` | 접수·결과 불명 발송의 재발송 차단 이력 |
 
 SMTP 서버가 수락한 경우에만 `email_server_accepted`를 기록합니다. 이는 수신함 최종 배달과 다릅니다. DATA 전송 후 연결이 끊겨 결과가 모호하면 중복 발송을 막기 위해 자동 재시도하지 않습니다. SMTP 설정 자체가 잘못되어 실패 알림도 보내지 못하는 경우에는 Actions 실패 상태와 로그로 확인합니다.
 

@@ -75,6 +75,37 @@ class ReportTests(unittest.TestCase):
             self.assertIn("167시간", render_html(report))
             self.assertIn("후행 누락 1시간", render_markdown(report))
 
+    def test_exhausted_news_rate_limit_opens_circuit_and_partial_can_be_saved(self):
+        from market_report.data import DataError
+        class RateLimitedClient(FakeClient):
+            def __init__(self):
+                self.failures = []
+                self.news_calls = []
+            def get_json(self, url, *, context):
+                if context.startswith("news:"):
+                    self.news_calls.append(context)
+                    self.failures.append({"context": context, "reason": "http_429", "attempts": 3})
+                    raise DataError("request exhausted")
+                return super().get_json(url, context=context)
+        with tempfile.TemporaryDirectory() as folder:
+            universe = Path(folder) / "universe.json"
+            self.make_universe(universe)
+            client = RateLimitedClient()
+            events = []
+            with self.assertRaises(ReportValidationError) as caught:
+                build_report(universe, AS_OF, client=client, progress=lambda stage, details: events.append((stage, details)))
+            self.assertEqual(len(client.news_calls), 1)
+            partial = caught.exception.report
+            self.assertEqual(partial["status"], "validation_failed")
+            self.assertFalse(partial["validation"]["passed"])
+            self.assertTrue(partial["backend_failure"]["circuit_open"])
+            self.assertEqual(partial["api_failures"][0]["attempts"], 3)
+            self.assertTrue(any(stage == "api_failure" for stage, _ in events))
+            paths = write_report(partial, Path(folder) / "partial")
+            saved = json.loads(paths["json"].read_text(encoding="utf-8"))
+            self.assertEqual(saved["backend_failure"]["reason"], "http_429")
+            self.assertIn("검증 미완료", paths["html"].read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

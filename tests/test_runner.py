@@ -41,6 +41,17 @@ class RunnerTests(unittest.TestCase):
             self.assertFalse(state["email_sent"])
             self.assertEqual(state["stages"]["send_and_log"]["status"], "skipped")
 
+    def test_dry_run_cannot_erase_prior_delivery_guard(self):
+        for prior in ({"email_sent": True}, {"delivery": {"status": "delivery_unknown"}}):
+            with self.subTest(prior=prior), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder)
+                (path / "state.json").write_text(json.dumps(prior), encoding="utf-8")
+                with patch("market_report.runner.write_report") as writer:
+                    writer.return_value = {"html": path / "report.html"}
+                    self.assertEqual(run_pipeline(Path("unused"), path, builder=lambda *a, **k: {}), 0)
+                self.assertTrue((path / "delivery-receipt.json").exists())
+                self.assertEqual(run_pipeline(Path("unused"), path, send=True), 4)
+
     def test_api_exhaustion_notification_is_immediate_and_once(self):
         calls = []
         def builder(*a, progress, **k):

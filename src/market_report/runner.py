@@ -15,6 +15,14 @@ KST = timezone(timedelta(hours=9), "Asia/Seoul")
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def save_delivery_receipt(directory, delivery):
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / "delivery-receipt.json"
+    temporary = path.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(delivery, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary.replace(path)
+
+
 class RunState:
     def __init__(self, directory: Path, *, send: bool):
         self.directory = directory
@@ -51,11 +59,15 @@ def run_pipeline(universe: Path, directory: Path, *, send=False,
                  notifier=send_failure_notification, config_loader=SMTPConfig.from_env):
     # Local reruns against the same result directory cannot accidentally resend.
     existing = directory / "state.json"
-    if send and existing.exists():
+    if existing.exists():
         old = json.loads(existing.read_text(encoding="utf-8"))
-        if old.get("email_sent") or old.get("delivery", {}).get("status") == "delivery_unknown":
-            print("Previous send accepted or outcome unknown; refusing automatic resend.")
-            return 4
+        previous = old.get("delivery", {})
+        if old.get("email_sent") or previous.get("server_accepted") or previous.get("status") == "delivery_unknown":
+            save_delivery_receipt(directory, previous or {"status": "server_accepted"})
+    # Receipts survive subsequent dry-run state replacement.
+    if send and (directory / "delivery-receipt.json").exists():
+        print("Previous send accepted or outcome unknown; refusing automatic resend.")
+        return 4
     state = RunState(directory, send=send)
     config = None
     if send:
@@ -108,6 +120,8 @@ def run_pipeline(universe: Path, directory: Path, *, send=False,
     state.event("send_and_log", {"status": "sending"})
     result = sender(subject, files["markdown"].read_text(encoding="utf-8"),
                     files["html"].read_text(encoding="utf-8"), config=config)
+    if result.server_accepted or result.status == "delivery_unknown":
+        save_delivery_receipt(directory, result.to_dict())
     state.value["delivery"] = result.to_dict()
     state.value["email_sent"] = result.accepted
     state.value["status"] = "email_server_accepted" if result.accepted else result.status

@@ -103,6 +103,27 @@ def build_report(universe_path: Path, as_of: datetime | None = None, *,
             except (DataError, ValueError, OverflowError):
                 report["exclusions"].append({"category": category, "symbol": row["symbol"], "stage": "news", "reason": "news_unavailable_or_invalid_not_zero_filled"})
                 progress("api_failure", {"category": category, "symbol": row["symbol"], "stage": "news", "status": "failed"})
+                exhausted = next((failure for failure in reversed(getattr(client, "failures", []))
+                    if failure.get("context") == f"news:{row['symbol']}"), None)
+                reason = exhausted.get("reason", "") if exhausted else ""
+                backend_unavailable = reason in {"network_error", "http_429"} or (reason.startswith("http_5") and len(reason) == 8)
+                if backend_unavailable:
+                    # A required host has already exhausted its three attempts.
+                    # Stop the run now; trying every other query would amplify
+                    # rate limiting and postpone the user's failure notice.
+                    report["categories"][category] = rank_rows(complete, with_news=True)
+                    report["api_failures"] = list(getattr(client, "failures", []))
+                    report["status"] = "validation_failed"
+                    failed = [key for key, rows in report["categories"].items() if len(rows) < 3]
+                    if category not in failed:
+                        failed.append(category)
+                    report["validation"] = {"passed": False, "failed_categories": failed,
+                        "all_required_metrics_present": False, "live_data_verified": False,
+                        "reason": "required_news_backend_unavailable_after_retries"}
+                    report["backend_failure"] = {"provider": "GDELT", "context": exhausted["context"],
+                        "reason": reason, "attempts": exhausted.get("attempts", 3), "circuit_open": True}
+                    progress("validate", {"status": "failed", "reason": "required_news_backend_unavailable_after_retries"})
+                    raise ReportValidationError("Required GDELT news backend unavailable after retries; run stopped", report)
         report["categories"][category] = rank_rows(complete, with_news=True)
         progress("validate", {"category": category, "validated_items": len(complete), "required": 3})
     all_rows = [row for rows in report["categories"].values() for row in rows]
