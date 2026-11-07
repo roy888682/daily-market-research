@@ -1,0 +1,3 @@
+# GitHub Ubuntu runners provide timezone data; no paid API or package required.
+# Windows local execution requires IANA timezones:
+tzdata; sys_platform == 'win32'

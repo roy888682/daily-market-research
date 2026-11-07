@@ -1,0 +1,327 @@
+"""Free public-data adapters. These feeds have no real-time or uptime guarantee."""
+from __future__ import annotations
+
+import json
+import math
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from typing import Callable
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+UTC = timezone.utc
+
+
+class DataError(RuntimeError):
+    """A fetch or validation failed; messages contain no provider payload."""
+
+
+class HttpClient:
+    """JSON GET, at most three attempts, per-host pacing and in-run caching."""
+
+    def __init__(self, *, opener=None, sleeper=time.sleep, clock=time.monotonic,
+                 timeout=25, news_interval=6.0):
+        self.opener = opener or urllib.request.urlopen
+        self.sleeper = sleeper
+        self.clock = clock
+        self.timeout = timeout
+        self.news_interval = news_interval
+        self._last_news_request = None
+        self._cache = {}
+        self.failures = []
+
+    def get_json(self, url: str, *, context: str = "data"):
+        if url in self._cache:
+            return self._cache[url]
+        host = urllib.parse.urlsplit(url).hostname
+        if host not in {"query1.finance.yahoo.com", "api.gdeltproject.org"}:
+            raise DataError("Unapproved public-data host")
+        last_reason = "request_failed"
+        for attempt in range(3):
+            if host == "api.gdeltproject.org":
+                now = self.clock()
+                if self._last_news_request is not None:
+                    delay = self.news_interval - (now - self._last_news_request)
+                    if delay > 0:
+                        self.sleeper(delay)
+                self._last_news_request = self.clock()
+            request = urllib.request.Request(url, headers={
+                "User-Agent": "Mozilla/5.0 (compatible; DailyMarketResearch/1.0)",
+                "Accept": "application/json",
+            })
+            try:
+                with self.opener(request, timeout=self.timeout) as response:
+                    raw = response.read(8_000_001)
+                    if len(raw) > 8_000_000:
+                        raise DataError("response_too_large")
+                    result = json.loads(raw.decode("utf-8-sig"))
+                if not isinstance(result, (dict, list)):
+                    raise DataError("invalid_json_root")
+                self._cache[url] = result
+                return result
+            except urllib.error.HTTPError as exc:
+                last_reason = f"http_{exc.code}"
+            except (urllib.error.URLError, TimeoutError, OSError):
+                last_reason = "network_error"
+            except (ValueError, UnicodeError, DataError):
+                last_reason = "invalid_response"
+            if attempt < 2:
+                self.sleeper(2 ** attempt)
+        failure = {"context": context, "reason": last_reason, "attempts": 3}
+        self.failures.append(failure)
+        raise DataError(f"{context}: {last_reason} after 3 attempts")
+
+
+def _number(value, name: str, *, allow_zero=False) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise DataError(f"{name}: missing/non-numeric")
+    if not math.isfinite(value) or (value < 0 if allow_zero else value <= 0):
+        raise DataError(f"{name}: invalid value")
+    return float(value)
+
+
+def yahoo_url(symbol: str) -> str:
+    return ("https://query1.finance.yahoo.com/v8/finance/chart/"
+            + urllib.parse.quote(symbol, safe="")
+            + "?range=3mo&interval=1d&events=div%2Csplits")
+
+
+def _previous_weekday(day):
+    day -= timedelta(days=1)
+    while day.weekday() >= 5:
+        day -= timedelta(days=1)
+    return day
+
+
+def _expected_latest_weekday(meta: dict, local_now: datetime):
+    """Conservative weekday freshness, not an exchange-holiday calendar.
+
+    Use the provider's regular-session close wall time in the exchange's
+    timezone. For overnight futures this also recognizes the completed session
+    preceding an already-open next session on the same calendar date.
+    """
+    day = local_now.date()
+    if day.weekday() >= 5:
+        while day.weekday() >= 5:
+            day -= timedelta(days=1)
+        return day
+    end = meta.get("currentTradingPeriod", {}).get("regular", {}).get("end")
+    if isinstance(end, (int, float)) and not isinstance(end, bool):
+        end_local = datetime.fromtimestamp(end, UTC).astimezone(local_now.tzinfo)
+        cutoff = local_now.replace(hour=end_local.hour, minute=end_local.minute,
+                                   second=end_local.second, microsecond=0) + timedelta(minutes=15)
+        if local_now >= cutoff:
+            return day
+    return _previous_weekday(day)
+
+
+def market_metrics(payload: dict, asset: dict, as_of: datetime) -> dict:
+    """Use completed daily bars only. All dates refer to the exchange timezone."""
+    if as_of.tzinfo is None:
+        raise DataError("as_of must be timezone-aware")
+    try:
+        chart = payload["chart"]
+        if chart.get("error") or len(chart["result"]) != 1:
+            raise DataError("provider_chart_error")
+        result = chart["result"][0]
+        meta = result["meta"]
+        if meta["symbol"].upper() != asset["symbol"].upper():
+            raise DataError("symbol_mismatch")
+        exchange_zone = UTC if meta["exchangeTimezoneName"] in {"UTC", "Etc/UTC"} else ZoneInfo(meta["exchangeTimezoneName"])
+        timestamps = result["timestamp"]
+        quote = result["indicators"]["quote"][0]
+        adjusted = result["indicators"].get("adjclose", [{}])[0].get("adjclose")
+        keys = ("open", "high", "low", "close", "volume")
+        if not timestamps or any(len(quote[k]) != len(timestamps) for k in keys):
+            raise DataError("mismatched_bar_arrays")
+        if adjusted is not None and len(adjusted) != len(timestamps):
+            raise DataError("mismatched_adjusted_array")
+    except (KeyError, TypeError, IndexError, ZoneInfoNotFoundError) as exc:
+        raise DataError("invalid_chart_schema") from None
+    local_now = as_of.astimezone(exchange_zone)
+    boundary = local_now.date() - timedelta(days=7)
+    regular = meta.get("currentTradingPeriod", {}).get("regular", {})
+    current_start = regular.get("start")
+    current_end = regular.get("end")
+    bars = []
+    seen_dates = set()
+    excluded_incomplete = 0
+    for i, stamp in enumerate(timestamps):
+        if isinstance(stamp, bool) or not isinstance(stamp, (float, int)):
+            raise DataError("invalid_bar_timestamp")
+        local_bar = datetime.fromtimestamp(stamp, UTC).astimezone(exchange_zone)
+        day = local_bar.date()
+        # Futures sessions can open the previous calendar day. Exclude the
+        # current session by its actual trading-period bounds before using a
+        # calendar-date check.
+        if current_start is not None and current_end is not None and stamp >= current_start and as_of.timestamp() < current_end + 900:
+            excluded_incomplete += 1
+            continue
+        if day > local_now.date():
+            raise DataError("future_bar")
+        if day == local_now.date():
+            # A same-day bar is accepted only after the provider's session end,
+            # with a 15-minute settlement buffer. Missing session timing is not
+            # permission to include an unfinished bar.
+            overnight_prior_bar = (asset["kind"] == "commodity_future"
+                and current_start is not None and current_end is not None
+                and stamp < current_start <= as_of.timestamp()
+                and datetime.fromtimestamp(current_end, UTC).astimezone(exchange_zone).date()
+                    > datetime.fromtimestamp(current_start, UTC).astimezone(exchange_zone).date())
+            if not overnight_prior_bar and (not current_end or as_of.timestamp() < current_end + 900):
+                excluded_incomplete += 1
+                continue
+        if day in seen_dates:
+            raise DataError("duplicate_daily_bar")
+        seen_dates.add(day)
+        values = {k: quote[k][i] for k in keys}
+        # Null bars are common on holidays. They are excluded, never filled.
+        if any(v is None for v in values.values()):
+            continue
+        o, h, low, close = [_number(values[k], k) for k in keys[:4]]
+        volume = _number(values["volume"], "volume", allow_zero=True)
+        if h < max(o, close, low) or low > min(o, close, h):
+            raise DataError("invalid_ohlc_order")
+        return_close = close
+        if asset["kind"] != "commodity_future" and adjusted is not None:
+            return_close = _number(adjusted[i], "adjusted_close")
+        bars.append({"date": day, "close": close, "return_close": return_close,
+                     "volume": volume})
+    bars.sort(key=lambda row: row["date"])
+    before = [bar for bar in bars if bar["date"] <= boundary]
+    recent = [bar for bar in bars if bar["date"] > boundary]
+    if len(before) < 20 or len(recent) < 3:
+        raise DataError("insufficient_completed_sessions")
+    expected_latest = _expected_latest_weekday(meta, local_now)
+    if bars[-1]["date"] < expected_latest:
+        raise DataError("stale_or_holiday_market_data")
+    # Missing weekdays may be legitimate local holidays, but silently assuming
+    # that would conceal missing data. Exclude the asset conservatively; do not
+    # impute prices or claim an exchange-calendar verification.
+    observed_dates = {bar["date"] for bar in recent}
+    expected_day = boundary + timedelta(days=1)
+    while expected_day <= expected_latest:
+        if expected_day.weekday() < 5 and expected_day not in observed_dates:
+            raise DataError("missing_weekday_or_holiday_in_market_window")
+        expected_day += timedelta(days=1)
+    if any(bar["volume"] <= 0 for bar in before[-20:] + recent):
+        raise DataError("zero_volume_in_comparison_window")
+    for split in result.get("events", {}).get("splits", {}).values():
+        split_day = datetime.fromtimestamp(split["date"], UTC).astimezone(exchange_zone).date()
+        if before[-20]["date"] <= split_day <= recent[-1]["date"]:
+            raise DataError("split_distorts_volume_comparison")
+    base_volume = sum(bar["volume"] for bar in before[-20:]) / 20
+    recent_volume = sum(bar["volume"] for bar in recent) / len(recent)
+    is_future = asset["kind"] == "commodity_future"
+    return {
+        "symbol": asset["symbol"], "name": asset["name"], "kind": asset["kind"],
+        "return_pct": (recent[-1]["return_close"] / before[-1]["return_close"] - 1) * 100,
+        "volume_ratio": recent_volume / base_volume,
+        "recent_average_volume": recent_volume, "baseline_average_volume": base_volume,
+        "recent_sessions": len(recent), "baseline_sessions": 20,
+        "anchor_session": before[-1]["date"].isoformat(),
+        "latest_session": recent[-1]["date"].isoformat(),
+        "last_close": recent[-1]["close"], "currency": meta.get("currency", "unknown"),
+        "exchange_timezone": meta["exchangeTimezoneName"],
+        "exchange": meta.get("exchangeName", "unknown"),
+        "freshness_expected_latest_weekday": expected_latest.isoformat(),
+        "freshness_method": "conservative_weekday_check_not_exchange_holiday_calendar",
+        "return_basis": "continuous_futures_close" if is_future else
+            ("adjusted_close" if adjusted is not None else "unadjusted_close"),
+        "excluded_incomplete_sessions": excluded_incomplete,
+        "contract_roll_verified": False if is_future else None,
+        "news_query": asset["news_query"],
+        "source_url": "https://finance.yahoo.com/quote/" + urllib.parse.quote(asset["symbol"], safe="") + "/history/",
+        "as_of_utc": as_of.astimezone(UTC).isoformat(),
+        "retrieved_at_utc": datetime.now(UTC).isoformat(),
+    }
+
+
+def gdelt_url(query: str, as_of: datetime) -> str:
+    end = as_of.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
+    start = end - timedelta(days=7)
+    params = {"query": query, "mode": "TimelineVolRaw", "format": "json",
+              "startdatetime": start.strftime("%Y%m%d%H%M%S"),
+              "enddatetime": end.strftime("%Y%m%d%H%M%S"), "timelinesmooth": "0"}
+    return "https://api.gdeltproject.org/api/v2/doc/doc?" + urllib.parse.urlencode(params)
+
+
+def parse_news_count(payload: dict, as_of: datetime) -> dict:
+    try:
+        timelines = payload["timeline"]
+        if len(timelines) != 1 or not timelines[0]["data"]:
+            raise DataError("empty_or_ambiguous_news_timeline")
+        points = timelines[0]["data"]
+    except (KeyError, TypeError, IndexError):
+        raise DataError("invalid_news_schema") from None
+    end = as_of.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
+    start = end - timedelta(days=7)
+    seen = set()
+    total = 0
+    dates = []
+    interval_counts = {}
+    for point in points:
+        try:
+            stamp = datetime.strptime(point["date"], "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+            value = _number(point["value"], "article_count", allow_zero=True)
+            if not value.is_integer():
+                raise DataError("smoothed_or_fractional_news_count")
+            if "norm" in point and value > _number(point["norm"], "news_norm", allow_zero=True):
+                raise DataError("news_count_exceeds_monitored_total")
+        except (KeyError, TypeError, ValueError):
+            raise DataError("invalid_news_point") from None
+        if stamp in seen or stamp < start or stamp > end:
+            raise DataError("invalid_news_timeline_dates")
+        seen.add(stamp)
+        # Some API modes may include a bucket beginning at the requested end.
+        # It belongs to the next window and is never counted in [start, end).
+        if stamp == end:
+            continue
+        dates.append(stamp)
+        interval_counts[stamp.isoformat()] = int(value)
+        total += int(value)
+    if not dates:
+        raise DataError("empty_news_window")
+    dates.sort()
+    gaps = [(right - left).total_seconds() for left, right in zip(dates, dates[1:])]
+    # DOC API uses hourly buckets for a seven-day window. No leading or
+    # internal gap is allowed. One trailing hour of indexing lag is bounded
+    # explicitly and exposed to the caller rather than claiming a full week.
+    if (min(dates) != start
+            or max(dates) < end - timedelta(hours=2)
+            or any(gap != 3600 for gap in gaps)):
+        raise DataError("incomplete_news_window")
+    coverage_end = min(end, max(dates) + timedelta(hours=1))
+    missing_trailing_hours = int((end - coverage_end).total_seconds() / 3600)
+    return {"news_articles": total, "news_window_start_utc": start.isoformat(),
+            "news_window_end_utc": end.isoformat(), "news_first_interval_utc": min(dates).isoformat(),
+            "news_last_interval_utc": max(dates).isoformat(), "news_intervals": len(dates),
+            "news_coverage_end_exclusive_utc": coverage_end.isoformat(),
+            "news_missing_trailing_hours": missing_trailing_hours,
+            "news_coverage_complete": missing_trailing_hours == 0,
+            "news_interval_counts": interval_counts,
+            "news_count_definition": "GDELT가 수집한 기사 중 검색어에 일치하는 기사 수; 전체 인터넷 언급량 아님"}
+
+
+def percentile_scores(rows: list[dict], key: str) -> dict[str, float]:
+    """Average ranks for ties; highest metric gets the highest 0..100 score."""
+    values = sorted(row[key] for row in rows)
+    if len(values) < 2:
+        return {row["symbol"]: 50.0 for row in rows}
+    return {row["symbol"]: 100 * (sum(v < row[key] for v in values)
+            + (sum(v == row[key] for v in values) - 1) / 2) / (len(values) - 1)
+            for row in rows}
+
+
+def rank_rows(rows: list[dict], *, with_news: bool) -> list[dict]:
+    keys = ["return_pct", "volume_ratio"] + (["news_articles"] if with_news else [])
+    scores = [percentile_scores(rows, key) for key in keys]
+    result = []
+    for row in rows:
+        item = dict(row)
+        item["score" if with_news else "screen_score"] = sum(s[row["symbol"]] for s in scores) / len(keys)
+        result.append(item)
+    field = "score" if with_news else "screen_score"
+    return sorted(result, key=lambda row: (-row[field], row["symbol"]))

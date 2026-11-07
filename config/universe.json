@@ -1,0 +1,41 @@
+{
+  "description": "무료 공개 데이터로 점검하는 고정 관찰 목록. 전 세계 모든 종목의 전수조사 결과가 아닙니다.",
+  "commodities": [
+    {"symbol":"GC=F","name":"금 선물","kind":"commodity_future","news_query":"gold (futures OR bullion OR commodity)"},
+    {"symbol":"SI=F","name":"은 선물","kind":"commodity_future","news_query":"silver (futures OR bullion OR commodity)"},
+    {"symbol":"CL=F","name":"WTI 원유 선물","kind":"commodity_future","news_query":"(\"WTI crude\" OR \"West Texas Intermediate\")"},
+    {"symbol":"BZ=F","name":"브렌트유 선물","kind":"commodity_future","news_query":"\"Brent crude\""},
+    {"symbol":"NG=F","name":"천연가스 선물","kind":"commodity_future","news_query":"\"natural gas\" (futures OR prices OR commodity)"},
+    {"symbol":"HG=F","name":"구리 선물","kind":"commodity_future","news_query":"copper (futures OR prices OR commodity)"},
+    {"symbol":"ZC=F","name":"옥수수 선물","kind":"commodity_future","news_query":"corn (futures OR prices OR commodity)"},
+    {"symbol":"ZW=F","name":"밀 선물","kind":"commodity_future","news_query":"wheat (futures OR prices OR commodity)"}
+  ],
+  "stocks": [
+    {"symbol":"AAPL","name":"애플 · 미국","kind":"stock","news_query":"Apple (stock OR shares OR earnings)"},
+    {"symbol":"MSFT","name":"마이크로소프트 · 미국","kind":"stock","news_query":"Microsoft (stock OR shares OR earnings)"},
+    {"symbol":"NVDA","name":"엔비디아 · 미국","kind":"stock","news_query":"Nvidia (stock OR shares OR earnings)"},
+    {"symbol":"AMZN","name":"아마존 · 미국","kind":"stock","news_query":"Amazon (stock OR shares OR earnings)"},
+    {"symbol":"GOOGL","name":"알파벳 · 미국","kind":"stock","news_query":"Alphabet (stock OR shares OR earnings)"},
+    {"symbol":"TSLA","name":"테슬라 · 미국","kind":"stock","news_query":"Tesla (stock OR shares OR earnings)"},
+    {"symbol":"TSM","name":"TSMC ADR · 대만/미국","kind":"stock","news_query":"TSMC (stock OR shares OR earnings)"},
+    {"symbol":"005930.KS","name":"삼성전자 · 한국","kind":"stock","news_query":"\"Samsung Electronics\" (stock OR shares OR earnings)"},
+    {"symbol":"000660.KS","name":"SK하이닉스 · 한국","kind":"stock","news_query":"\"SK Hynix\" (stock OR shares OR earnings)"},
+    {"symbol":"7203.T","name":"토요타 · 일본","kind":"stock","news_query":"Toyota (stock OR shares OR earnings)"},
+    {"symbol":"9984.T","name":"소프트뱅크그룹 · 일본","kind":"stock","news_query":"\"SoftBank Group\" (stock OR shares OR earnings)"},
+    {"symbol":"0700.HK","name":"텐센트 · 홍콩","kind":"stock","news_query":"Tencent (stock OR shares OR earnings)"},
+    {"symbol":"9988.HK","name":"알리바바 · 홍콩","kind":"stock","news_query":"Alibaba (stock OR shares OR earnings)"},
+    {"symbol":"ASML.AS","name":"ASML · 네덜란드","kind":"stock","news_query":"ASML (stock OR shares OR earnings)"},
+    {"symbol":"SAP.DE","name":"SAP · 독일","kind":"stock","news_query":"SAP (stock OR shares OR earnings)"},
+    {"symbol":"SHEL.L","name":"셸 · 영국","kind":"stock","news_query":"Shell (stock OR shares OR earnings)"}
+  ],
+  "industries": [
+    {"symbol":"SMH","name":"반도체 · SMH ETF 대리 지표","kind":"industry_etf","news_query":"semiconductor (industry OR stocks OR market)"},
+    {"symbol":"IGV","name":"소프트웨어 · IGV ETF 대리 지표","kind":"industry_etf","news_query":"software (industry OR stocks OR market)"},
+    {"symbol":"XBI","name":"바이오테크 · XBI ETF 대리 지표","kind":"industry_etf","news_query":"biotechnology (industry OR stocks OR market)"},
+    {"symbol":"XLE","name":"에너지 · XLE ETF 대리 지표","kind":"industry_etf","news_query":"\"energy sector\" (stocks OR market OR industry)"},
+    {"symbol":"XLF","name":"금융 · XLF ETF 대리 지표","kind":"industry_etf","news_query":"\"financial sector\" (stocks OR market OR industry)"},
+    {"symbol":"TAN","name":"태양광 · TAN ETF 대리 지표","kind":"industry_etf","news_query":"\"solar energy\" (industry OR stocks OR market)"},
+    {"symbol":"ITA","name":"항공우주·방산 · ITA ETF 대리 지표","kind":"industry_etf","news_query":"\"defense industry\" (stocks OR market OR aerospace)"},
+    {"symbol":"BOTZ","name":"로봇·AI · BOTZ ETF 대리 지표","kind":"industry_etf","news_query":"robotics (industry OR stocks OR market)"}
+  ]
+}
