@@ -11,6 +11,8 @@ from zoneinfo import ZoneInfo
 
 from .data import (DataError, HttpClient, gdelt_url, google_news_url, market_metrics,
                    parse_google_news_rss, parse_news_count, rank_rows, yahoo_url)
+from .sectors import collect_stock_sectors
+from .sector_view import render_sector_html, render_sector_markdown
 
 UTC = timezone.utc
 CATEGORY_LABELS = {"commodities": "원자재 선물", "stocks": "글로벌 주식 관찰 목록", "industries": "산업 분야 · ETF 대리 지표"}
@@ -70,7 +72,7 @@ def build_report(universe_path: Path, as_of: datetime | None = None, *,
             "산업 수익률·거래량은 표시된 ETF의 대리 지표이며 산업 전체를 직접 합산한 수치가 아닙니다.",
             "종목별 거래소·통화·휴장일과 마지막 완료 세션이 다릅니다. 환율을 통일하지 않은 현지 통화 수익률입니다.",
             ("뉴스 수는 Google News RSS 영문 검색에서 수집한 최근 7일 고유 기사 수입니다. 검색 결과 상한·검색 순위·지역 설정(en-US/US)과 색인 지연에 영향을 받으며 전체 기사·전체 언급량을 뜻하지 않습니다. 100개 이상 피드는 상한 도달 가능성을 표시합니다." if is_rss else "뉴스 집계는 고정 영문 검색식과 GDELT의 보도 수집 범위에 영향을 받으며 동명이인·중복 보도·언어별 편향이 남을 수 있습니다."),
-            "완료 세션은 거래소 현지의 정규장 마감 시각과 평일을 기준으로 보수적으로 확인합니다. 주간 구간 내 평일 누락은 실제 휴장일이어도 제외할 수 있으며, 거래소별 휴장 달력의 전수 검증은 제공하지 않습니다.",
+            "미국 주식과 ETF는 2026~2028년 공개 휴장·조기 마감 일정을 반영합니다. 그 밖의 시장은 거래소 현지 정규장과 평일을 기준으로 검증하므로 휴장 주간의 일부 종목은 제외될 수 있습니다.",
             "일반적인 데이터 분석 자료이며 투자 권유·개인별 금융 자문·주문 실행을 제공하지 않습니다.",
         ],
     }
@@ -161,9 +163,14 @@ def build_report(universe_path: Path, as_of: datetime | None = None, *,
             "period_end_exclusive_utc": all_rows[0]["news_window_end_utc"],
             "feed_item_cap": 100, "capped_candidates": [row["symbol"] for row in all_rows if row["news_capped"]],
             "definition": "Google News RSS 검색에서 수집한 최근7일 고유 기사수; 전체언급량 아님"}
+    failed_categories = [key for key, rows in report["categories"].items() if len(rows) < 3]
+    if not failed_categories and "stock_sectors" in universe:
+        section = collect_stock_sectors(universe["stock_sectors"], as_of, client, progress)
+        report["stock_sectors"] = section
+        progress("validate", {"category": "stock_sectors", "validated_items": section["verified_count"],
+                               "total_items": section["total_count"]})
     report["api_failures"] = list(getattr(client, "failures", []))
     report["exclusions"].sort(key=lambda item: (item["category"], item["symbol"], item["stage"]))
-    failed_categories = [key for key, rows in report["categories"].items() if len(rows) < 3]
     report["status"] = "validation_failed" if failed_categories else "validated"
     report["validation"] = {"passed": not failed_categories, "failed_categories": failed_categories,
                             "all_required_metrics_present": not failed_categories,
@@ -199,6 +206,8 @@ def render_markdown(report: dict) -> str:
         text += [f"뉴스 표본: Google News RSS · 게시 시각(UTC) {sample['period_start_inclusive_utc']} 이상 ~ {sample['period_end_exclusive_utc']} 미만. 검색별 최대 약 100개 피드의 고유 기사 수이며 전체 언급량이 아닙니다. 상한 도달 가능 후보 {len(sample['capped_candidates'])}개.", ""]
     if report["status"] != "validated":
         text += ["**검증 미완료: 이 초안은 정상 시장 리포트로 발송할 수 없습니다.**", ""]
+    if "stock_sectors" in report:
+        text += render_sector_markdown(report["stock_sectors"])
     text += ["## 핵심 관찰", ""]
     text += ["- " + line for line in report.get("insights", [])] or ["- 검증된 인사이트가 없습니다."]
     for category, label in CATEGORY_LABELS.items():
@@ -220,7 +229,7 @@ def render_markdown(report: dict) -> str:
     return "\n".join(text) + "\n"
 
 
-def render_html(report: dict) -> str:
+def render_html(report: dict, *, for_email: bool = False) -> str:
     esc = html.escape
     sections = []
     for category, label in CATEGORY_LABELS.items():
@@ -242,10 +251,11 @@ def render_html(report: dict) -> str:
     if report.get("news_sampling"):
         sample = report["news_sampling"]
         coverage_note = f"<p class=\"meta\">뉴스 표본: Google News RSS · 게시 시각(UTC) {esc(sample['period_start_inclusive_utc'])} 이상 ~ {esc(sample['period_end_exclusive_utc'])} 미만. 검색별 최대 약 100개 피드의 고유 기사 수이며 전체 언급량이 아닙니다. 상한 도달 가능 후보 {len(sample['capped_candidates'])}개.</p>"
+    sector_html = render_sector_html(report["stock_sectors"], for_email=for_email) if "stock_sectors" in report else ""
     return f'''<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>글로벌 시장 데이터 리포트</title>
-<style>body{{margin:0;background:#f3f5f8;color:#182334;font:15px/1.65 Arial,'Malgun Gothic',sans-serif}}.wrap{{max-width:1040px;margin:auto;padding:28px 20px;background:white}}h1{{font-size:27px}}h2{{font-size:19px;margin-top:30px}}table{{width:100%;border-collapse:collapse;font-size:13px}}th{{background:#173454;color:white;text-align:left}}td,th{{padding:10px;border-bottom:1px solid #dfe6ee}}a{{color:#1763a2}}small,.meta{{color:#526477}}.warning{{background:#fff2d5;padding:16px}}li{{margin-bottom:8px}}</style></head><body><main class="wrap">
+<style>body{{margin:0;background:#f3f5f8;color:#182334;font:15px/1.65 Arial,'Malgun Gothic',sans-serif}}.wrap{{max-width:1040px;margin:auto;padding:28px 20px;background:white}}h1{{font-size:27px}}h2{{font-size:19px;margin-top:30px}}table{{width:100%;border-collapse:collapse;font-size:13px}}th{{background:#173454;color:white;text-align:left}}td,th{{padding:10px;border-bottom:1px solid #dfe6ee}}a{{color:#1763a2}}small,.meta{{color:#526477}}.warning{{background:#fff2d5;padding:16px}}li{{margin-bottom:8px}}@media (prefers-reduced-motion: reduce){{.sector-alert-motion{{display:none!important}}}}</style></head><body><main class="wrap">
 <h1>글로벌 시장 데이터 리포트</h1><p class="meta">작성 시각(한국): {esc(report['generated_at_kst'])}<br>무료 공개 데이터 · 검증 상태: {esc(report['status'])}</p><p>{esc(report['scope'])}</p>{warning}
-{coverage_note}<h2>핵심 관찰</h2><ul>{insights}</ul>{''.join(sections)}<h2>계산 방법</h2><ul>{methodology}</ul><h2>데이터 범위와 한계</h2><ul>{limitations}</ul><p>제외 항목: {len(report.get('exclusions', []))}개. 상세 검증 기록은 report.json에 저장됩니다.</p><h2>출처</h2><ul>{sources}</ul></main></body></html>'''
+{sector_html}<h2>핵심 관찰</h2><ul>{insights}</ul>{''.join(sections)}<h2>계산 방법</h2><ul>{methodology}</ul>{coverage_note}<h2>데이터 범위와 한계</h2><ul>{limitations}</ul><p>제외 항목: {len(report.get('exclusions', []))}개. 상세 검증 기록은 report.json에 저장됩니다.</p><h2>출처</h2><ul>{sources}</ul></main></body></html>'''
 
 
 def write_report(report: dict, output_dir: Path) -> dict[str, Path]:

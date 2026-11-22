@@ -11,6 +11,14 @@ GitHub Actions가 무료 공개 데이터를 수집하고, 한국어 표와 핵�
 - 각 범주에서 수익률·거래량·뉴스가 모두 검증된 항목이 3개 이상이어야 정상 리포트를 발송합니다. 누락값을 0으로 채우지 않습니다.
 - 무료 데이터의 정확성·가용성은 보장되지 않습니다. 이 코드는 검증 가능한 범위와 제외 사유를 기록합니다. 금융 자문이나 거래 집행을 하지 않습니다.
 
+## 글로벌 주식 섹터
+
+11개 섹터를 미국 상장 글로벌 ETF로 비교합니다. ETF의 달러 기준 조정 종가로 1주 수익률을 계산하며, 동일한 거래일부터 거래일까지 집계한 경우 세계 주식 ETF인 ACWI 대비 차이를 %p로 표시합니다. 부동산은 글로벌 리츠 ETF인 REET로 측정합니다.
+
+섹터별로 ETF 거래량과 마지막 거래일 수익률, 최근 7일 관련 보도의 링크를 표시합니다. 주간 수익률이 절대값 3% 이상, ACWI 대비 차이가 절대값 2%p 이상, 거래량이 직전 20거래일 평균의 1.5배 이상이면 특이사항으로 강조합니다. 기준을 하나라도 충족한 항목에 빨간색을 적용하고 이메일의 특이사항 제목 옆에서 GIF가 한 번 재생됩니다. 메일 앱이 이미지를 정지하거나 차단해도 빨간 글자와 배경으로 구분할 수 있습니다.
+
+값이 부족한 섹터도 표에 남기고 확인하지 못한 값은 별도로 표시합니다. 관련 보도는 Google News RSS 표본에서 가져옵니다.
+
 ## 무료 이메일 발송 설정
 
 발신 Gmail은 연결된 계정 `royhan88888@gmail.com`을 기준으로 준비했습니다. 다른 Gmail을 쓰려면 `SMTP_USERNAME`도 함께 바꾸세요.
@@ -35,7 +43,7 @@ GitHub Actions가 무료 공개 데이터를 수집하고, 한국어 표와 핵�
 3. 범주별 수익률·거래량 백분위 점수가 높은 5개 후보에 Google News RSS 기사 수를 조회하고, 세 지표를 동일 가중으로 평가합니다. 게시일을 확인하고 GUID·링크가 중복된 기사는 한 번만 셉니다. 뉴스만 급증한 종목을 놓칠 수 있는 2단계 선별입니다.
 4. HTML·Markdown·JSON 보고서와 단계별 상태를 저장하고, 검증을 통과한 경우에만 발송합니다. API 재시도가 끝나면 최초 실패 알림을 보내며, 이후 오류는 동일 실행 로그에 모읍니다.
 
-미완료 세션, 누락·잘못된 OHLCV, 거래량 0, 비교 구간 내 주식분할, 오래된 시세, 불완전한 뉴스 집계는 제외합니다. 휴장일 달력까지 완전하게 제공하는 서비스는 아니므로 보수적으로 제외될 수 있습니다.
+미완료 세션, 누락·잘못된 OHLCV, 거래량 0, 비교 구간 내 주식분할, 오래된 시세, 불완전한 뉴스 집계는 제외합니다. 미국 주식·ETF에는 공개된 2026~2028년 휴장일과 조기 마감 일정을 적용합니다. 그 밖의 거래소에서는 휴장일의 종목이 보수적으로 제외될 수 있습니다.
 
 ## 결과와 로그
 
@@ -72,6 +80,8 @@ python run.py
 - [GitHub 예약 실행의 지연 가능성](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
 - [Google 앱 비밀번호](https://support.google.com/accounts/answer/185833)
 - [Gmail SMTP](https://developers.google.com/workspace/gmail/imap/imap-smtp)
+- [MSCI 글로벌 산업 분류](https://www.msci.com/indexes/index-resources/gics) · [iShares 글로벌 섹터 ETF](https://www.ishares.com/us/literature/presentation/ishares-sector-and-industry-etfs.pdf)
+- [NYSE 휴장일과 거래 시간](https://www.nyse.com/trade/hours-calendars) · [Nasdaq 거래 일정](https://www.nasdaqtrader.com/Trader.aspx?id=Calendar)
 - [Yahoo 데이터 출처·지연·이용 범위](https://help.yahoo.com/kb/SLN2310.html)
 - [GDELT 기사 수 집계](https://blog.gdeltproject.org/gdelt-2-0-api-now-supports-raw-result-counts/)
 - [Google News RSS 검색 예시](https://news.google.com/rss/search?q=gold%20futures%20when%3A7d&hl=en-US&gl=US&ceid=US%3Aen)

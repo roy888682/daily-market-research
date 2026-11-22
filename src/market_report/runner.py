@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .mail import SMTPConfig, MailConfigurationError, send_report, send_failure_notification
-from .report import ReportValidationError, build_report, write_report
+from .report import ReportValidationError, build_report, render_html, write_report
 
 UTC = timezone.utc
 KST = timezone(timedelta(hours=9), "Asia/Seoul")
@@ -119,7 +119,7 @@ def run_pipeline(universe: Path, directory: Path, *, send=False,
     subject = "[일일 시장 리서치] " + datetime.now(KST).strftime("%Y-%m-%d")
     state.event("send_and_log", {"status": "sending"})
     result = sender(subject, files["markdown"].read_text(encoding="utf-8"),
-                    files["html"].read_text(encoding="utf-8"), config=config)
+                    render_html(report, for_email=True), config=config)
     if result.server_accepted or result.status == "delivery_unknown":
         save_delivery_receipt(directory, result.to_dict())
     state.value["delivery"] = result.to_dict()

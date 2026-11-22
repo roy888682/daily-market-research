@@ -17,6 +17,8 @@ import ssl
 import time
 from typing import Callable, Mapping
 
+from .sector_view import ALERT_CID, ALERT_GIF
+
 
 MAX_ATTEMPTS = 3  # Initial attempt plus no more than two retries.
 
@@ -111,6 +113,10 @@ def _make_message(config: SMTPConfig, subject: str, text_body: str, html_body: s
         if not isinstance(html_body, str):
             raise MailConfigurationError("invalid_html_body")
         message.add_alternative(html_body, subtype="html")
+        if f'src="cid:{ALERT_CID}"' in html_body:
+            message.get_body(("html",)).add_related(
+                ALERT_GIF.read_bytes(), maintype="image", subtype="gif",
+                cid=f"<{ALERT_CID}>", disposition="inline")
     return message
 
 

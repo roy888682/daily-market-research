@@ -28,6 +28,22 @@
     {"symbol":"SAP.DE","name":"SAP · 독일","kind":"stock","news_query":"SAP (stock OR shares OR earnings)"},
     {"symbol":"SHEL.L","name":"셸 · 영국","kind":"stock","news_query":"Shell (stock OR shares OR earnings)"}
   ],
+  "stock_sectors": {
+    "benchmark": {"symbol":"ACWI","name":"세계 주식"},
+    "items": [
+      {"symbol":"IXN","name":"정보기술","news_query":"(\"technology stocks\" OR \"tech stocks\" OR \"semiconductor stocks\") (market OR earnings)","headline_terms":["technology","tech","semiconductor","chipmaker","chip stocks"]},
+      {"symbol":"IXP","name":"커뮤니케이션 서비스","news_query":"(\"communication services sector\" OR \"telecom stocks\" OR \"media stocks\") (market OR earnings)","headline_terms":["communication services","telecom","wireless","media stocks","streaming"]},
+      {"symbol":"RXI","name":"경기소비재","news_query":"(\"consumer discretionary\" OR \"retail stocks\" OR \"automaker stocks\") (market OR earnings)","headline_terms":["consumer discretionary","retail","automaker","consumer spending"]},
+      {"symbol":"KXI","name":"필수소비재","news_query":"(\"consumer staples\" OR \"food stocks\" OR \"beverage stocks\") (market OR earnings)","headline_terms":["consumer staples","food","beverage","grocery","grocer"]},
+      {"symbol":"IXC","name":"에너지","news_query":"(\"energy stocks\" OR \"oil stocks\" OR \"energy sector\") (market OR earnings)","headline_terms":["energy","crude","oil","natural gas"]},
+      {"symbol":"IXG","name":"금융","news_query":"(\"financial stocks\" OR \"bank stocks\" OR \"insurance stocks\") (market OR earnings)","headline_terms":["financial","bank","insurance","insurer"]},
+      {"symbol":"IXJ","name":"헬스케어","news_query":"(\"healthcare stocks\" OR \"health care stocks\" OR \"pharma stocks\") (market OR earnings)","headline_terms":["healthcare","health care","pharma","biotech"]},
+      {"symbol":"EXI","name":"산업재","news_query":"(\"industrial stocks\" OR \"industrials sector\" OR \"aerospace stocks\") (market OR earnings)","headline_terms":["industrial","aerospace","manufacturing","railroad","machinery"]},
+      {"symbol":"MXI","name":"소재","news_query":"(\"materials stocks\" OR \"mining stocks\" OR \"materials sector\") (market OR earnings)","headline_terms":["materials","mining","miner","steel","chemicals","metals"]},
+      {"symbol":"REET","name":"부동산 · 리츠","news_query":"(\"REIT stocks\" OR \"global REITs\" OR \"real estate stocks\") (market OR earnings)","headline_terms":["reit","real estate","property stocks"]},
+      {"symbol":"JXI","name":"유틸리티","news_query":"(\"utility stocks\" OR \"utilities sector\") (market OR earnings)","headline_terms":["utility","utilities","power grid","electricity"]}
+    ]
+  },
   "industries": [
     {"symbol":"SMH","name":"반도체 · SMH ETF 대리 지표","kind":"industry_etf","news_query":"semiconductor (industry OR stocks OR market)"},
     {"symbol":"IGV","name":"소프트웨어 · IGV ETF 대리 지표","kind":"industry_etf","news_query":"software (industry OR stocks OR market)"},
