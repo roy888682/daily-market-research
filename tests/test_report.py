@@ -55,6 +55,25 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(partial["categories"]["stocks"], [])
             self.assertIn("검증 미완료", render_html(partial))
 
+    def test_exclusion_names_the_failed_check_in_log_and_report(self):
+        class StaleClient(FakeClient):
+            def get_json(self, url, *, context):
+                payload = super().get_json(url, context=context)
+                if context.startswith("market:"):
+                    payload["chart"]["result"][0]["indicators"]["quote"][0]["close"][-1] = None
+                return payload
+        with tempfile.TemporaryDirectory() as folder:
+            universe = Path(folder) / "universe.json"
+            self.make_universe(universe)
+            events = []
+            with self.assertRaises(ReportValidationError) as caught:
+                build_report(universe, AS_OF, client=StaleClient(), news_provider="gdelt",
+                             progress=lambda stage, details: events.append(details))
+            excluded = [event for event in events if event.get("status") == "excluded"]
+            self.assertEqual({event["detail"] for event in excluded}, {"stale_or_holiday_market_data"})
+            self.assertEqual({item["detail"] for item in caught.exception.report["exclusions"]},
+                             {"stale_or_holiday_market_data"})
+
     def test_news_lag_is_aligned_before_ranking_and_shown_in_email(self):
         class LagClient(FakeClient):
             def get_json(self, url, *, context):
