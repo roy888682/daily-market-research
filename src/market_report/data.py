@@ -315,6 +315,10 @@ def market_metrics(payload: dict, asset: dict, as_of: datetime) -> dict:
         o, h, low, close = [_number(values[k], k) for k in keys[:4]]
         volume = _number(values["volume"], "volume", allow_zero=True)
         if h < max(o, close, low) or low > min(o, close, h):
+            if day == expected_latest and not is_future:
+                # Right after the close the opening print can still sit outside
+                # the day's range. The closing quote below replaces this bar.
+                continue
             raise DataError("invalid_ohlc_order")
         return_close = close
         if asset["kind"] != "commodity_future" and adjusted is not None:
