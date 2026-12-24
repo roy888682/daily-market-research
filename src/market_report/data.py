@@ -196,6 +196,69 @@ def yahoo_url(symbol: str) -> str:
             + "?range=3mo&interval=1d&events=div%2Csplits")
 
 
+# Silver, copper, corn and wheat trade in these delivery months.
+_DELIVERY_MONTHS = {3: "H", 5: "K", 7: "N", 9: "U", 12: "Z"}
+
+
+def contract_symbols(asset: dict, as_of: datetime) -> list[str]:
+    """The two nearest delivery months. One of them carries most of the trading."""
+    template = asset.get("contract")
+    if not template:
+        return []
+    first = as_of.year * 12 + as_of.month - 1
+    codes = [f"{_DELIVERY_MONTHS[n % 12 + 1]}{n // 12 % 100:02d}"
+             for n in range(first, first + 7) if n % 12 + 1 in _DELIVERY_MONTHS]
+    return [template.format(month=code) for code in codes[:2]]
+
+
+def fetch_contract_charts(client, asset: dict, as_of: datetime) -> list[dict]:
+    charts = []
+    for symbol in contract_symbols(asset, as_of):
+        try:
+            charts.append(client.get_json(yahoo_url(symbol), context=f"contract:{symbol}"))
+        except DataError as error:
+            # Yahoo drops a contract once it expires. Any other failure could
+            # hide the busiest month, so the asset is excluded instead.
+            if "http_404" not in str(error):
+                raise
+    return charts
+
+
+def _use_busiest_contract(bars: list[dict], charts: list[dict], exchange_zone) -> str:
+    """Measure a futures series by the contract month that trades most.
+
+    Yahoo's continuous silver, copper, corn and wheat follow a contract about to
+    expire, so their volume jumps and their newest price can come from another
+    month. The listed volume still stands in for months that have expired since.
+    """
+    months = {}
+    try:
+        for chart in charts:
+            result = chart["chart"]["result"][0]
+            quote = result["indicators"]["quote"][0]
+            sessions = months[result["meta"]["symbol"]] = {}
+            for stamp, close, volume in zip(result["timestamp"], quote["close"], quote["volume"], strict=True):
+                if close is not None:
+                    day = datetime.fromtimestamp(stamp, UTC).astimezone(exchange_zone).date()
+                    sessions[day] = _number(close, "close"), _number(volume or 0, "volume", allow_zero=True)
+    except (KeyError, TypeError, IndexError, ValueError):
+        raise DataError("invalid_contract_chart") from None
+    if not months:
+        raise DataError("contract_month_unavailable")
+
+    def volume_on(symbol, day):
+        return months[symbol].get(day, (None, 0))[1]
+
+    busiest = max(months, key=lambda symbol: sum(volume_on(symbol, bar["date"]) for bar in bars[-5:]))
+    for bar in bars:
+        day = bar["date"]
+        bar["volume"] = max(bar["volume"], *(volume_on(symbol, day) for symbol in months))
+        bar["provisional"] = day not in months[busiest]
+        if not bar["provisional"]:
+            bar["close"] = bar["return_close"] = months[busiest][day][0]
+    return busiest
+
+
 def _expected_latest_session(meta: dict, local_now: datetime, *, us_equity: bool, us_calendar: bool):
     """Use published US equity hours or the provider's regular close.
 
@@ -234,10 +297,10 @@ def _bar_from_closing_quote(meta: dict, session, exchange_zone):
         return None
     if datetime.fromtimestamp(stamp, UTC).astimezone(exchange_zone).date() != session or not low <= close <= high:
         return None
-    return {"date": session, "close": close, "return_close": close, "volume": volume}
+    return {"date": session, "close": close, "return_close": close, "volume": volume, "provisional": False}
 
 
-def market_metrics(payload: dict, asset: dict, as_of: datetime) -> dict:
+def market_metrics(payload: dict, asset: dict, as_of: datetime, contract_charts: list[dict] | None = None) -> dict:
     """Use completed daily bars only. All dates refer to the exchange timezone."""
     if as_of.tzinfo is None:
         raise DataError("as_of must be timezone-aware")
@@ -314,26 +377,34 @@ def market_metrics(payload: dict, asset: dict, as_of: datetime) -> dict:
             continue
         o, h, low, close = [_number(values[k], k) for k in keys[:4]]
         volume = _number(values["volume"], "volume", allow_zero=True)
-        if h < max(o, close, low) or low > min(o, close, h):
-            if day == expected_latest and not is_future:
-                # Right after the close the opening print can still sit outside
-                # the day's range. The closing quote below replaces this bar.
-                continue
+        if not low <= close <= h:
             raise DataError("invalid_ohlc_order")
+        if not low <= o <= h and day == expected_latest and not is_future:
+            # Right after the close the opening print can still sit outside the
+            # day's range. The closing quote below replaces this unsettled bar.
+            continue
         return_close = close
         if asset["kind"] != "commodity_future" and adjusted is not None:
             return_close = _number(adjusted[i], "adjusted_close")
-        bars.append({"date": day, "close": close, "return_close": return_close,
-                     "volume": volume})
+        # Hong Kong half days arrive with no volume and one provisional price.
+        # Futures still settle on a day without trades.
+        bars.append({"date": day, "close": close, "return_close": return_close, "volume": volume,
+                     "provisional": not volume and h == low and not is_future})
     latest_session_source = "daily_bar"
+    newest = next((bar for bar in bars if bar["date"] == expected_latest), None)
     # A futures quote keeps moving overnight, so it may already belong to the
     # next session. Only stocks and ETFs have a quote that stops at the close.
-    if not is_future and all(bar["date"] != expected_latest for bar in bars):
+    if not is_future and (newest is None or not newest["volume"]):
         closing_bar = _bar_from_closing_quote(meta, expected_latest, exchange_zone)
         if closing_bar:
-            bars.append(closing_bar)
+            bars = [bar for bar in bars if bar is not newest] + [closing_bar]
             latest_session_source = "closing_quote"
+    if is_future and newest is None:
+        # Futures trade almost around the clock and a run can come before the
+        # newest bar. The session before it is then the latest finished one.
+        expected_latest = previous_session_day(expected_latest, True)
     bars.sort(key=lambda row: row["date"])
+    contract = _use_busiest_contract(bars, contract_charts or [], exchange_zone) if asset.get("contract") else None
     before = [bar for bar in bars if bar["date"] <= boundary]
     recent = [bar for bar in bars if bar["date"] > boundary]
     if len(before) < 20 or len(recent) < 3:
@@ -348,20 +419,27 @@ def market_metrics(payload: dict, asset: dict, as_of: datetime) -> dict:
         if is_session_day(expected_day, us_calendar) and expected_day not in observed_dates:
             raise DataError("missing_weekday_or_holiday_in_market_window")
         expected_day += timedelta(days=1)
+    if any(bar["provisional"] for bar in (before[-1], *recent[-2:])):
+        raise DataError("provisional_price_in_return")
+    # Yahoo sometimes records no volume for a session that did trade. Such a
+    # session still counts for prices but is left out of both volume averages.
+    baseline = [bar for bar in before if bar["volume"]][-20:]
+    measured = [bar for bar in recent if bar["volume"]]
+    if len(baseline) < 20 or len(measured) < 2:
+        raise DataError("zero_volume_in_comparison_window")
+    baseline_start = baseline[0]["date"]
     if us_equity and boundary.year in COVERED_YEARS:
         expected_anchor = boundary if is_session_day(boundary, True) else previous_session_day(boundary, True)
-        for bar in reversed(before[-20:]):
+        for bar in reversed([bar for bar in before if bar["date"] >= baseline_start]):
             if expected_anchor.year in COVERED_YEARS and bar["date"] != expected_anchor:
                 raise DataError("missing_session_in_volume_baseline")
             expected_anchor = previous_session_day(expected_anchor, True)
-    if any(bar["volume"] <= 0 for bar in before[-20:] + recent):
-        raise DataError("zero_volume_in_comparison_window")
     for split in result.get("events", {}).get("splits", {}).values():
         split_day = datetime.fromtimestamp(split["date"], UTC).astimezone(exchange_zone).date()
-        if before[-20]["date"] <= split_day <= recent[-1]["date"]:
+        if baseline_start <= split_day <= recent[-1]["date"]:
             raise DataError("split_distorts_volume_comparison")
-    base_volume = sum(bar["volume"] for bar in before[-20:]) / 20
-    recent_volume = sum(bar["volume"] for bar in recent) / len(recent)
+    base_volume = sum(bar["volume"] for bar in baseline) / 20
+    recent_volume = sum(bar["volume"] for bar in measured) / len(measured)
     return {
         "symbol": asset["symbol"], "name": asset["name"], "kind": asset["kind"],
         "return_pct": (recent[-1]["return_close"] / before[-1]["return_close"] - 1) * 100,
@@ -369,6 +447,7 @@ def market_metrics(payload: dict, asset: dict, as_of: datetime) -> dict:
         "volume_ratio": recent_volume / base_volume,
         "recent_average_volume": recent_volume, "baseline_average_volume": base_volume,
         "recent_sessions": len(recent), "baseline_sessions": 20,
+        "sessions_without_volume": sum(not bar["volume"] for bar in bars if bar["date"] >= baseline_start),
         "anchor_session": before[-1]["date"].isoformat(),
         "latest_session": recent[-1]["date"].isoformat(),
         "latest_session_source": latest_session_source,
@@ -380,12 +459,12 @@ def market_metrics(payload: dict, asset: dict, as_of: datetime) -> dict:
                              if not us_calendar or local_now.year not in COVERED_YEARS
                              else "published_us_equity_calendar" if us_equity
                              else "us_holiday_calendar_for_futures"),
-        "return_basis": "continuous_futures_close" if is_future else
+        "return_basis": "single_contract_close" if contract else "continuous_futures_close" if is_future else
             ("adjusted_close" if adjusted is not None else "unadjusted_close"),
         "excluded_incomplete_sessions": excluded_incomplete,
-        "contract_roll_verified": False if is_future else None,
+        "contract": contract, "contract_roll_verified": bool(contract) if is_future else None,
         "news_query": asset["news_query"],
-        "source_url": "https://finance.yahoo.com/quote/" + urllib.parse.quote(asset["symbol"], safe="") + "/history/",
+        "source_url": "https://finance.yahoo.com/quote/" + urllib.parse.quote(contract or asset["symbol"], safe="") + "/history/",
         "as_of_utc": as_of.astimezone(UTC).isoformat(),
         "retrieved_at_utc": datetime.now(UTC).isoformat(),
     }

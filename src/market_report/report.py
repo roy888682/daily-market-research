@@ -9,7 +9,7 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from .data import (DataError, HttpClient, gdelt_url, google_news_url, market_metrics,
+from .data import (DataError, HttpClient, fetch_contract_charts, gdelt_url, google_news_url, market_metrics,
                    parse_google_news_rss, parse_news_count, rank_rows, yahoo_url)
 from .sectors import collect_stock_sectors
 from .sector_view import render_sector_html, render_sector_markdown
@@ -44,6 +44,8 @@ def build_report(universe_path: Path, as_of: datetime | None = None, *,
     client = client or HttpClient()
     progress = progress or (lambda stage, details: None)
     universe = json.loads(Path(universe_path).read_text(encoding="utf-8"))
+    contract_names = "·".join(asset["name"].removesuffix(" 선물")
+                              for asset in universe["commodities"] if asset.get("contract"))
     report = {
         "status": "collecting", "generated_at_utc": as_of.astimezone(UTC).isoformat(),
         "generated_at_kst": as_of.astimezone(timezone(timedelta(hours=9), "Asia/Seoul")).isoformat(),
@@ -56,8 +58,9 @@ def build_report(universe_path: Path, as_of: datetime | None = None, *,
         "news_provider": news_provider,
         "methodology": {
             "return": "거래소 현지 날짜로 7일 전 당일 또는 직전 완료 종가 대비 최근 완료 종가. 주식·ETF는 조정 종가 우선, 선물은 연속선물 종가.",
-            "latest_session": "마지막 거래일의 일봉이 아직 비어 있거나 값이 맞지 않으면 같은 출처의 장 마감 시세(종가·거래량)를 사용합니다. 그날이 배당락일이면 배당이 수익률에 아직 반영되지 않았을 수 있습니다.",
-            "volume": "최근 7일에 해당하는 완료 거래일의 일평균 거래량 ÷ 그 기간 이전 20개 완료 거래일의 일평균 거래량.",
+            "latest_session": "주식·ETF의 마지막 거래일 일봉이 비어 있거나 거래량이 없거나 값이 맞지 않으면 같은 출처의 장 마감 시세(종가·거래량)를 사용합니다. 그날이 배당락일이면 배당이 수익률에 아직 반영되지 않았을 수 있습니다. 원자재 선물은 마지막 일봉이 비어 있으면 직전 거래일까지 집계합니다.",
+            "volume": "최근 7일에 해당하는 완료 거래일의 일평균 거래량 ÷ 그 기간 이전 20개 완료 거래일의 일평균 거래량. 거래량이 0으로 기록된 날은 양쪽 평균에서 뺍니다.",
+            **({"contract": f"{contract_names} 선물은 연속선물 대신 거래가 가장 많은 결제월의 종가와 거래량을 씁니다."} if contract_names else {}),
             "selection": f"각 범주의 관찰 목록을 수익률·거래량 비율의 동등 가중 백분위로 선별한 상위 {shortlist_size}개에 뉴스 집계. 뉴스만 급증한 종목은 제외될 수 있음.",
             "ranking": "선별 후 검증된 후보 내 수익률·거래량 비율·뉴스 기사 수의 백분위 점수를 동일 가중 평균. 동점은 평균 순위. 점수는 다른 범주와 비교 불가.",
             "news": ("Google News RSS 검색 결과에서 게시 시각이 최근 7일 [시작, 종료) 범위에 해당하는 고유 기사를 수집합니다. GUID·기사 링크로 중복을 제거합니다. 검색 피드는 최대 약 100개로 제한되는 표본이며 전체 뉴스·전체 언급량이 아닙니다. 모든 후보에 같은 제공자를 사용합니다." if is_rss else "GDELT TimelineVolRaw, 직전 정시를 기준으로 최대 7일, smoothing=0. 최대 1시간의 후행 누락은 모든 후보를 같은 실제 집계 종료 시점으로 맞추고 표시합니다. 내부 시간 누락은 허용하지 않습니다. 전체 인터넷 언급량이나 전수 뉴스 수가 아닙니다."),
@@ -69,7 +72,7 @@ def build_report(universe_path: Path, as_of: datetime | None = None, *,
         ],
         "limitations": [
             "무료 공개 피드에 기반한 연구용 보고서입니다. 실시간·거래소 전수 커버리지·무중단 서비스·정확성 100%를 보장하지 않습니다.",
-            "원자재는 실물 현물가격이 아니라 Yahoo의 최근월 연속선물 시계열입니다. 계약 교체 날짜·거래량 조정 여부를 검증하지 못하므로 롤오버 효과가 포함될 수 있습니다.",
+            "원자재는 실물 현물가격이 아니라 선물 가격입니다. Yahoo의 최근월 연속선물을 쓰는 품목은 계약 교체 시점을 검증하지 못하므로 수익률에 롤오버 효과가 포함될 수 있습니다.",
             "산업 수익률·거래량은 표시된 ETF의 대리 지표이며 산업 전체를 직접 합산한 수치가 아닙니다.",
             "종목별 거래소·통화·휴장일과 마지막 완료 세션이 다릅니다. 환율을 통일하지 않은 현지 통화 수익률입니다.",
             ("뉴스 수는 Google News RSS 영문 검색에서 수집한 최근 7일 고유 기사 수입니다. 검색 결과 상한·검색 순위·지역 설정(en-US/US)과 색인 지연에 영향을 받으며 전체 기사·전체 언급량을 뜻하지 않습니다. 100개 이상 피드는 상한 도달 가능성을 표시합니다." if is_rss else "뉴스 집계는 고정 영문 검색식과 GDELT의 보도 수집 범위에 영향을 받으며 동명이인·중복 보도·언어별 편향이 남을 수 있습니다."),
@@ -87,7 +90,7 @@ def build_report(universe_path: Path, as_of: datetime | None = None, *,
         # serialized and rate-limited by HttpClient.
         def fetch(asset):
             payload = client.get_json(yahoo_url(asset["symbol"]), context=f"market:{asset['symbol']}")
-            return market_metrics(payload, asset, as_of)
+            return market_metrics(payload, asset, as_of, fetch_contract_charts(client, asset, as_of))
         with ThreadPoolExecutor(max_workers=4) as pool:
             futures = {pool.submit(fetch, asset): asset for asset in assets}
             for future in as_completed(futures):
