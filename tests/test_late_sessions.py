@@ -85,7 +85,14 @@ class LateSessionTests(unittest.TestCase):
         result = self.measure(payload)
         self.assertEqual(result["latest_session"], "2026-12-23")
         self.assertEqual(result["latest_session_source"], "closing_quote")
+
+    def test_older_bar_is_judged_by_the_prices_that_are_used(self):
+        complete = self.measure(chart(self.SESSION))
+        payload = chart(self.SESSION)
+        quote = result_of(payload)["indicators"]["quote"][0]
         quote["open"][-2] = quote["low"][-2] - 0.05
+        self.assertEqual(self.measure(payload)["return_pct"], complete["return_pct"])
+        quote["close"][-2] = quote["low"][-2] - 0.05
         with self.assertRaisesRegex(DataError, "invalid_ohlc_order"):
             self.measure(payload)
 
@@ -142,14 +149,19 @@ class FuturesHolidayTests(unittest.TestCase):
                 self.assertEqual(result["latest_session"], last_session.isoformat())
                 self.assertEqual(result["recent_sessions"], sessions)
 
-    def test_overnight_quote_never_stands_in_for_a_missing_bar(self):
-        payload = chart(date(2026, 12, 23), exchange="CMX")
+    def test_blank_newest_bar_falls_back_one_session_without_the_overnight_quote(self):
+        payload = chart(date(2026, 12, 24), exchange="CMX")
         blank_last_bar(payload)
+        # Yahoo's hours for the early close of 2026-12-24.
         result_of(payload)["meta"]["currentTradingPeriod"] = {"regular": {
-            "start": int(new_york(date(2026, 12, 23), 0).timestamp()),
-            "end": int(new_york(date(2026, 12, 23), 17).timestamp())}}
+            "start": int(new_york(date(2026, 12, 24), 9, 30).timestamp()),
+            "end": int(new_york(date(2026, 12, 24), 13).timestamp())}}
+        result = self.measure(payload, new_york(date(2026, 12, 24), 20))
+        self.assertEqual(result["latest_session"], "2026-12-23")
+        self.assertEqual(result["latest_session_source"], "daily_bar")
+        remove_bar(payload, date(2026, 12, 23))
         with self.assertRaisesRegex(DataError, "stale_or_holiday"):
-            self.measure(payload, new_york(date(2026, 12, 23), 21, 15))
+            self.measure(payload, new_york(date(2026, 12, 24), 20))
 
     def test_missing_ordinary_day_is_still_rejected(self):
         payload = chart(date(2026, 12, 24), exchange="CMX")
