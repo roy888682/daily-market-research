@@ -2,13 +2,13 @@
   "description": "무료 공개 데이터로 점검하는 고정 관찰 목록. 전 세계 모든 종목의 전수조사 결과가 아닙니다.",
   "commodities": [
     {"symbol":"GC=F","name":"금 선물","kind":"commodity_future","news_query":"gold (futures OR bullion OR commodity)"},
-    {"symbol":"SI=F","name":"은 선물","kind":"commodity_future","news_query":"silver (futures OR bullion OR commodity)"},
+    {"symbol":"SI=F","name":"은 선물","kind":"commodity_future","contract":"SI{month}.CMX","news_query":"silver (futures OR bullion OR commodity)"},
     {"symbol":"CL=F","name":"WTI 원유 선물","kind":"commodity_future","news_query":"(\"WTI crude\" OR \"West Texas Intermediate\")"},
     {"symbol":"BZ=F","name":"브렌트유 선물","kind":"commodity_future","news_query":"\"Brent crude\""},
     {"symbol":"NG=F","name":"천연가스 선물","kind":"commodity_future","news_query":"\"natural gas\" (futures OR prices OR commodity)"},
-    {"symbol":"HG=F","name":"구리 선물","kind":"commodity_future","news_query":"copper (futures OR prices OR commodity)"},
-    {"symbol":"ZC=F","name":"옥수수 선물","kind":"commodity_future","news_query":"corn (futures OR prices OR commodity)"},
-    {"symbol":"ZW=F","name":"밀 선물","kind":"commodity_future","news_query":"wheat (futures OR prices OR commodity)"}
+    {"symbol":"HG=F","name":"구리 선물","kind":"commodity_future","contract":"HG{month}.CMX","news_query":"copper (futures OR prices OR commodity)"},
+    {"symbol":"ZC=F","name":"옥수수 선물","kind":"commodity_future","contract":"ZC{month}.CBT","news_query":"corn (futures OR prices OR commodity)"},
+    {"symbol":"ZW=F","name":"밀 선물","kind":"commodity_future","contract":"ZW{month}.CBT","news_query":"wheat (futures OR prices OR commodity)"}
   ],
   "stocks": [
     {"symbol":"AAPL","name":"애플 · 미국","kind":"stock","news_query":"Apple (stock OR shares OR earnings)"},
