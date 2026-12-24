@@ -77,6 +77,18 @@ class LateSessionTests(unittest.TestCase):
             # Four sessions of 1,000 shares and the quote's 3,000.
             self.assertEqual(result["recent_average_volume"], 1400)
 
+    def test_newest_bar_with_a_stray_opening_print_uses_the_closing_quote(self):
+        # IGV after the early close of 2026-12-24: open 104.03, low 104.095.
+        payload = chart(self.SESSION)
+        quote = result_of(payload)["indicators"]["quote"][0]
+        quote["open"][-1] = quote["low"][-1] - 0.05
+        result = self.measure(payload)
+        self.assertEqual(result["latest_session"], "2026-12-23")
+        self.assertEqual(result["latest_session_source"], "closing_quote")
+        quote["open"][-2] = quote["low"][-2] - 0.05
+        with self.assertRaisesRegex(DataError, "invalid_ohlc_order"):
+            self.measure(payload)
+
     def test_quote_from_another_session_is_never_used(self):
         for quote_day in (date(2026, 12, 22), date(2026, 12, 24)):
             payload = chart(self.SESSION, quote_day=quote_day)
