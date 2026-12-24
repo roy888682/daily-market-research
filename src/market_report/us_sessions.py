@@ -1,4 +1,4 @@
-"""Published regular-session dates for US cash equities and ETFs."""
+"""Published regular-session dates for US cash equities, ETFs and futures."""
 from datetime import date, timedelta
 
 # NYSE Group calendar: https://www.nyse.com/trade/hours-calendars
@@ -17,13 +17,13 @@ _EARLY_CLOSE = frozenset(map(date.fromisoformat,
     ("2026-11-27", "2026-12-24", "2027-11-26", "2028-07-03", "2028-11-24")))
 
 
-def is_session_day(day: date, us_equity: bool) -> bool:
-    return day.weekday() < 5 and (not us_equity or day not in _CLOSED)
+def is_session_day(day: date, us_calendar: bool) -> bool:
+    return day.weekday() < 5 and (not us_calendar or day not in _CLOSED)
 
 
-def previous_session_day(day: date, us_equity: bool) -> date:
+def previous_session_day(day: date, us_calendar: bool) -> date:
     day -= timedelta(days=1)
-    while not is_session_day(day, us_equity):
+    while not is_session_day(day, us_calendar):
         day -= timedelta(days=1)
     return day
 

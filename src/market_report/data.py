@@ -196,7 +196,7 @@ def yahoo_url(symbol: str) -> str:
             + "?range=3mo&interval=1d&events=div%2Csplits")
 
 
-def _expected_latest_session(meta: dict, local_now: datetime, *, us_equity: bool):
+def _expected_latest_session(meta: dict, local_now: datetime, *, us_equity: bool, us_calendar: bool):
     """Use published US equity hours or the provider's regular close.
 
     Use the provider's regular-session close wall time in the exchange's
@@ -204,12 +204,12 @@ def _expected_latest_session(meta: dict, local_now: datetime, *, us_equity: bool
     preceding an already-open next session on the same calendar date.
     """
     day = local_now.date()
-    if not is_session_day(day, us_equity):
-        return previous_session_day(day, us_equity)
+    if not is_session_day(day, us_calendar):
+        return previous_session_day(day, us_calendar)
     close_hour = published_close_hour(day) if us_equity else None
     if close_hour is not None:
         cutoff = local_now.replace(hour=close_hour, minute=15, second=0, microsecond=0)
-        return day if local_now >= cutoff else previous_session_day(day, us_equity)
+        return day if local_now >= cutoff else previous_session_day(day, us_calendar)
     end = meta.get("currentTradingPeriod", {}).get("regular", {}).get("end")
     if isinstance(end, (int, float)) and not isinstance(end, bool):
         end_local = datetime.fromtimestamp(end, UTC).astimezone(local_now.tzinfo)
@@ -217,7 +217,24 @@ def _expected_latest_session(meta: dict, local_now: datetime, *, us_equity: bool
                                    second=end_local.second, microsecond=0) + timedelta(minutes=15)
         if local_now >= cutoff:
             return day
-    return previous_session_day(day, us_equity)
+    return previous_session_day(day, us_calendar)
+
+
+def _bar_from_closing_quote(meta: dict, session, exchange_zone):
+    """Rebuild a finished session from the quote sent along with the chart.
+
+    Yahoo leaves the newest daily bar blank for hours after the close, while the
+    quote in the same response already holds that session's close and volume.
+    """
+    try:
+        stamp = _number(meta.get("regularMarketTime"), "quote_time")
+        close, volume, low, high = [_number(meta.get("regularMarket" + key), "quote")
+                                    for key in ("Price", "Volume", "DayLow", "DayHigh")]
+    except DataError:
+        return None
+    if datetime.fromtimestamp(stamp, UTC).astimezone(exchange_zone).date() != session or not low <= close <= high:
+        return None
+    return {"date": session, "close": close, "return_close": close, "volume": volume}
 
 
 def market_metrics(payload: dict, asset: dict, as_of: datetime) -> dict:
@@ -245,10 +262,14 @@ def market_metrics(payload: dict, asset: dict, as_of: datetime) -> dict:
         raise DataError("invalid_chart_schema") from None
     local_now = as_of.astimezone(exchange_zone)
     boundary = local_now.date() - timedelta(days=7)
-    us_equity = (asset["kind"] != "commodity_future"
+    is_future = asset["kind"] == "commodity_future"
+    us_equity = (not is_future
                  and meta["exchangeTimezoneName"] == "America/New_York"
                  and meta.get("exchangeName") in US_EQUITY_EXCHANGES)
-    expected_latest = _expected_latest_session(meta, local_now, us_equity=us_equity)
+    # The listed futures trade on CME Group markets, which have no daily bar on
+    # US equity holidays.
+    us_calendar = us_equity or is_future
+    expected_latest = _expected_latest_session(meta, local_now, us_equity=us_equity, us_calendar=us_calendar)
     regular = meta.get("currentTradingPeriod", {}).get("regular", {})
     current_start = regular.get("start")
     current_end = regular.get("end")
@@ -300,6 +321,14 @@ def market_metrics(payload: dict, asset: dict, as_of: datetime) -> dict:
             return_close = _number(adjusted[i], "adjusted_close")
         bars.append({"date": day, "close": close, "return_close": return_close,
                      "volume": volume})
+    latest_session_source = "daily_bar"
+    # A futures quote keeps moving overnight, so it may already belong to the
+    # next session. Only stocks and ETFs have a quote that stops at the close.
+    if not is_future and all(bar["date"] != expected_latest for bar in bars):
+        closing_bar = _bar_from_closing_quote(meta, expected_latest, exchange_zone)
+        if closing_bar:
+            bars.append(closing_bar)
+            latest_session_source = "closing_quote"
     bars.sort(key=lambda row: row["date"])
     before = [bar for bar in bars if bar["date"] <= boundary]
     recent = [bar for bar in bars if bar["date"] > boundary]
@@ -308,11 +337,11 @@ def market_metrics(payload: dict, asset: dict, as_of: datetime) -> dict:
     if bars[-1]["date"] < expected_latest:
         raise DataError("stale_or_holiday_market_data")
     # Missing sessions cannot be replaced with estimates. Outside the published
-    # US equity calendar, validation conservatively expects weekdays.
+    # US calendar, validation conservatively expects weekdays.
     observed_dates = {bar["date"] for bar in recent}
     expected_day = boundary + timedelta(days=1)
     while expected_day <= expected_latest:
-        if is_session_day(expected_day, us_equity) and expected_day not in observed_dates:
+        if is_session_day(expected_day, us_calendar) and expected_day not in observed_dates:
             raise DataError("missing_weekday_or_holiday_in_market_window")
         expected_day += timedelta(days=1)
     if us_equity and boundary.year in COVERED_YEARS:
@@ -329,7 +358,6 @@ def market_metrics(payload: dict, asset: dict, as_of: datetime) -> dict:
             raise DataError("split_distorts_volume_comparison")
     base_volume = sum(bar["volume"] for bar in before[-20:]) / 20
     recent_volume = sum(bar["volume"] for bar in recent) / len(recent)
-    is_future = asset["kind"] == "commodity_future"
     return {
         "symbol": asset["symbol"], "name": asset["name"], "kind": asset["kind"],
         "return_pct": (recent[-1]["return_close"] / before[-1]["return_close"] - 1) * 100,
@@ -339,12 +367,15 @@ def market_metrics(payload: dict, asset: dict, as_of: datetime) -> dict:
         "recent_sessions": len(recent), "baseline_sessions": 20,
         "anchor_session": before[-1]["date"].isoformat(),
         "latest_session": recent[-1]["date"].isoformat(),
+        "latest_session_source": latest_session_source,
         "last_close": recent[-1]["close"], "currency": meta.get("currency", "unknown"),
         "exchange_timezone": meta["exchangeTimezoneName"],
         "exchange": meta.get("exchangeName", "unknown"),
         "freshness_expected_latest_weekday": expected_latest.isoformat(),
-        "freshness_method": ("published_us_equity_calendar" if us_equity and local_now.year in COVERED_YEARS
-                             else "conservative_weekday_check_not_exchange_holiday_calendar"),
+        "freshness_method": ("conservative_weekday_check_not_exchange_holiday_calendar"
+                             if not us_calendar or local_now.year not in COVERED_YEARS
+                             else "published_us_equity_calendar" if us_equity
+                             else "us_holiday_calendar_for_futures"),
         "return_basis": "continuous_futures_close" if is_future else
             ("adjusted_close" if adjusted is not None else "unadjusted_close"),
         "excluded_incomplete_sessions": excluded_incomplete,

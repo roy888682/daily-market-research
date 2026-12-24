@@ -56,6 +56,7 @@ def build_report(universe_path: Path, as_of: datetime | None = None, *,
         "news_provider": news_provider,
         "methodology": {
             "return": "거래소 현지 날짜로 7일 전 당일 또는 직전 완료 종가 대비 최근 완료 종가. 주식·ETF는 조정 종가 우선, 선물은 연속선물 종가.",
+            "latest_session": "마지막 거래일의 일봉이 아직 비어 있으면 같은 출처의 장 마감 시세(종가·거래량)를 사용합니다. 그날이 배당락일이면 배당이 수익률에 아직 반영되지 않았을 수 있습니다.",
             "volume": "최근 7일에 해당하는 완료 거래일의 일평균 거래량 ÷ 그 기간 이전 20개 완료 거래일의 일평균 거래량.",
             "selection": f"각 범주의 관찰 목록을 수익률·거래량 비율의 동등 가중 백분위로 선별한 상위 {shortlist_size}개에 뉴스 집계. 뉴스만 급증한 종목은 제외될 수 있음.",
             "ranking": "선별 후 검증된 후보 내 수익률·거래량 비율·뉴스 기사 수의 백분위 점수를 동일 가중 평균. 동점은 평균 순위. 점수는 다른 범주와 비교 불가.",
@@ -72,7 +73,7 @@ def build_report(universe_path: Path, as_of: datetime | None = None, *,
             "산업 수익률·거래량은 표시된 ETF의 대리 지표이며 산업 전체를 직접 합산한 수치가 아닙니다.",
             "종목별 거래소·통화·휴장일과 마지막 완료 세션이 다릅니다. 환율을 통일하지 않은 현지 통화 수익률입니다.",
             ("뉴스 수는 Google News RSS 영문 검색에서 수집한 최근 7일 고유 기사 수입니다. 검색 결과 상한·검색 순위·지역 설정(en-US/US)과 색인 지연에 영향을 받으며 전체 기사·전체 언급량을 뜻하지 않습니다. 100개 이상 피드는 상한 도달 가능성을 표시합니다." if is_rss else "뉴스 집계는 고정 영문 검색식과 GDELT의 보도 수집 범위에 영향을 받으며 동명이인·중복 보도·언어별 편향이 남을 수 있습니다."),
-            "미국 주식과 ETF는 2026~2028년 공개 휴장·조기 마감 일정을 반영합니다. 그 밖의 시장은 거래소 현지 정규장과 평일을 기준으로 검증하므로 휴장 주간의 일부 종목은 제외될 수 있습니다.",
+            "미국 주식·ETF와 원자재 선물은 2026~2028년 미국 휴장 일정을 반영합니다. 그 밖의 시장은 거래소 현지 정규장과 평일을 기준으로 검증하므로 휴장 주간의 일부 종목은 제외될 수 있습니다.",
             "일반적인 데이터 분석 자료이며 투자 권유·개인별 금융 자문·주문 실행을 제공하지 않습니다.",
         ],
     }
@@ -94,9 +95,10 @@ def build_report(universe_path: Path, as_of: datetime | None = None, *,
                 try:
                     rows.append(future.result())
                     progress("collect", {"category": category, "symbol": asset["symbol"], "status": "price_validated"})
-                except (DataError, ValueError, OverflowError):
-                    report["exclusions"].append({"category": category, "symbol": asset["symbol"], "stage": "market", "reason": "price_or_volume_validation_failed"})
-                    progress("collect", {"category": category, "symbol": asset["symbol"], "status": "excluded"})
+                except (DataError, ValueError, OverflowError) as error:
+                    detail = str(error) if isinstance(error, DataError) else type(error).__name__
+                    report["exclusions"].append({"category": category, "symbol": asset["symbol"], "stage": "market", "reason": "price_or_volume_validation_failed", "detail": detail})
+                    progress("collect", {"category": category, "symbol": asset["symbol"], "status": "excluded", "detail": detail})
                     if any(f.get("context") == f"market:{asset['symbol']}" for f in getattr(client, "failures", [])):
                         progress("api_failure", {"category": category, "symbol": asset["symbol"], "stage": "market", "status": "failed_after_retries"})
         shortlist = rank_rows(rows, with_news=False)[:shortlist_size]
